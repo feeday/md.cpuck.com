@@ -3268,7 +3268,7 @@
 
     function exportToMarkdownEditor() {
         if (textChatContext.length === 0) { alert("当前对话为空，无法导出到 MD 编辑。"); return; }
-        window.parent?.postMessage({
+        window.postMessage({
             type: 'aigc-export-chat-to-md',
             markdown: buildChatMarkdown(),
             mode: 'replace'
