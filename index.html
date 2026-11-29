@@ -3757,7 +3757,7 @@ function item(id){return doc()?.getElementById(id);}
 function assign(id,value){const el=item(id);if(el){el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));return true;}return false;}
 function press(id){const el=item(id);if(!el){mark('功能尚未初始化：'+id);return false;}el.click();return true;}
 function syncKeys(){
- const map=[['apiKey','directPoixeKey'],['apiKey','apiKey'],['toolApimartKey','directApimartKey'],['toolApimartKey','imageApiKey'],['toolDeepseekKey','directDeepseekKey'],['toolHfToken','directHfKey'],['toolHfToken','hfApiKey'],['toolHfToken','audioAsrToken'],['toolImgurClientId','directImgurClientId'],['apiBaseUrl','directPoixeBase']];
+ const map=[['chatAppApiKey','directPoixeKey'],['chatAppApiKey','apiKey'],['toolApimartKey','directApimartKey'],['toolApimartKey','imageApiKey'],['toolDeepseekKey','directDeepseekKey'],['toolHfToken','directHfKey'],['toolHfToken','hfApiKey'],['toolHfToken','audioAsrToken'],['toolImgurClientId','directImgurClientId'],['chatAppApiBaseUrl','directPoixeBase']];
  for(const [from,to] of map) {const a=$(from),b=item(to);if(a&&b)b.value=a.value;}
 }
 function syncAudio(fromHost=true){
@@ -3856,7 +3856,7 @@ async function runTask(){
    if(needsPrompt(code)&&!text.trim())throw Error('请先填写提示词或需要处理的文字');
    if(photo(code)){
      if(code.endsWith('-gpt')&&!$('toolApimartKey').value.trim())throw Error('请在左侧 API 配置填写 APIMart Key');
-     if(code.endsWith('-gemini')&&!$('apiKey').value.trim())throw Error('请在左侧填写 Poixe API Key');
+     if(code.endsWith('-gemini')&&!$('chatAppApiKey').value.trim())throw Error('请在左侧填写 Poixe API Key');
      assign('universalText',text);assign('imageResolution',$('toolResolution').value);assign('imgSize',$('toolAspect').value);
      if(!press('btnCombinedAction'))throw Error('生成按钮未加载');
    } else if(code==='audio-extract'){press('btnExtractAudio');}
@@ -3878,7 +3878,7 @@ onModelChange=function(){
  else switchUI();
 };
 // setup settings; never add key to URL or hardcode it in HTML.
-['apiKey','apiBaseUrl','toolApimartKey','toolDeepseekKey','toolHfToken','toolImgurClientId'].forEach(id=>$(id)?.addEventListener('input',syncKeys));
+['chatAppApiKey','chatAppApiBaseUrl','toolApimartKey','toolDeepseekKey','toolHfToken','toolImgurClientId'].forEach(id=>$(id)?.addEventListener('input',syncKeys));
 ['toolAudioStart','toolAudioEnd','toolAudioGain','toolFadeIn','toolFadeOut','toolAudioFormat','toolAudioScope','toolNormalize','toolAsrLanguage','toolAsrChunk','toolAsrContext','toolAsrItn'].forEach(id=>$(id)?.addEventListener('input',()=>syncAudio(true)));
 ['toolResolution','toolAspect'].forEach(id=>$(id)?.addEventListener('change',refreshView));
 $('toolFile').addEventListener('change',e=>{const f=e.target.files?.[0];if(f)setupFrame().then(()=>transferFile(f)).catch(err=>mark(err.message));});
