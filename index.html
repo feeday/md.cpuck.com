@@ -4086,6 +4086,150 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
         await executeChatTask(apiKey, text, text, chatInput, false, null, selectedModel);
     }
 
+
+    function estimateChatTokens(text) {
+        const value = String(text || '');
+        const cjkCount = (value.match(/[\\u3400-\\u9fff]/g) || []).length;
+        const otherCount = value.replace(/[\\u3400-\\u9fff]/g, '').length;
+        return cjkCount + Math.ceil(otherCount / 4);
+    }
+
+    function parseChatApiError(raw, status) {
+        let parsed = {};
+        try { parsed = JSON.parse(raw || '{}'); } catch (_) {}
+        return (parsed.error && (parsed.error.message || parsed.error)) || parsed.message || (raw || '').slice(0, 500) || ('HTTP ' + status);
+    }
+
+    async function requestChatCompletion(endpoint, apiKey, apiModel, messages) {
+        const headers = {
+            'Authorization': 'Bearer ' + apiKey,
+            'Content-Type': 'application/json'
+        };
+        const basePayload = {
+            model: apiModel,
+            messages: messages,
+            max_tokens: COMPLETION_MAX_TOKENS
+        };
+        const send = payload => fetch(endpoint, {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(payload)
+        });
+
+        let response = await send(Object.assign({}, basePayload, {
+            stream: true,
+            stream_options: { include_usage: true }
+        }));
+
+        if (!response.ok) {
+            const firstError = await response.text();
+            const canRetryStream = [400, 404, 405, 422, 501].includes(response.status);
+            if (/stream_options/i.test(firstError) && canRetryStream) {
+                response = await send(Object.assign({}, basePayload, { stream: true }));
+                if (!response.ok) {
+                    const secondError = await response.text();
+                    if (/stream/i.test(secondError) && [400, 404, 405, 422, 501].includes(response.status)) {
+                        response = await send(basePayload);
+                    } else {
+                        throw new Error(parseChatApiError(secondError, response.status));
+                    }
+                }
+            } else if (/stream/i.test(firstError) && canRetryStream) {
+                response = await send(basePayload);
+            } else {
+                throw new Error(parseChatApiError(firstError, response.status));
+            }
+        }
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(parseChatApiError(errorText, response.status));
+        }
+
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('text/event-stream') && response.body && response.body.getReader) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            const streamStart = Date.now();
+            let buffer = '';
+            let content = '';
+            let usage = null;
+            let finishReason = null;
+
+            function handleSseLine(line) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith('data:')) return;
+                const payloadText = trimmed.slice(5).trim();
+                if (!payloadText || payloadText === '[DONE]') return;
+
+                let event;
+                try { event = JSON.parse(payloadText); }
+                catch (_) { return; }
+
+                if (event.error) {
+                    const message = event.error.message || event.error;
+                    throw new Error(typeof message === 'string' ? message : JSON.stringify(message));
+                }
+
+                const choice = event.choices && event.choices[0];
+                const delta = choice && choice.delta ? choice.delta.content : null;
+                if (typeof delta === 'string') {
+                    content += delta;
+                } else if (Array.isArray(delta)) {
+                    content += delta.map(part => part && (part.text || part.content) || '').join('');
+                }
+                if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+                if (event.usage) usage = event.usage;
+
+                if (delta) {
+                    const elapsed = (Date.now() - streamStart) / 1000;
+                    const liveTokens = estimateChatTokens(content);
+                    const liveRate = (liveTokens / Math.max(0.01, elapsed)).toFixed(1);
+                    const progress = document.getElementById('progressText');
+                    if (progress) progress.innerText = '生成中 · ≈' + liveRate + ' tokens/s';
+                }
+            }
+
+            while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                buffer += decoder.decode(part.value, { stream: true });
+                const lines = buffer.split(/\\r?\\n/);
+                buffer = lines.pop() || '';
+                for (const line of lines) handleSseLine(line);
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) handleSseLine(buffer);
+
+            return {
+                content: content,
+                finishReason: finishReason,
+                usage: usage || {},
+                streaming: true
+            };
+        }
+
+        const data = await response.json().catch(() => ({}));
+        if (data.error) {
+            const message = data.error.message || data.error;
+            throw new Error(typeof message === 'string' ? message : JSON.stringify(message));
+        }
+        const rawContent = data.choices && data.choices[0] && data.choices[0].message
+            ? data.choices[0].message.content
+            : '';
+        const content = typeof rawContent === 'string'
+            ? rawContent
+            : Array.isArray(rawContent)
+                ? rawContent.filter(part => part && (part.type === 'text' || part.text)).map(part => part.text || '').join('\\n')
+                : '';
+        return {
+            content: content,
+            finishReason: data.choices && data.choices[0] ? data.choices[0].finish_reason || null : null,
+            usage: data.usage || {},
+            streaming: false
+        };
+    }
+
     async function executeChatTask(apiKey, displayText, messageContent, inputEl, isResend = false, imagePreviews = null, overrideApiModel = null, forceSingleTurnImage = false) {
         const indicator = document.getElementById('typingIndicator');
         const baseUrl = getBaseUrl();
@@ -4134,6 +4278,7 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
             let totalTokens = 0;
             let completionTokens = 0;
             let promptTokens = 0;
+            let streamUsed = false;
             let finishReason = null;
             let continuationRounds = 0;
 
@@ -4142,31 +4287,13 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
                     ? '正在思考...'
                     : `回复较长，正在自动续写第 ${continuationRounds} 次...`;
 
-                const response = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${apiKey}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        model: apiModel,
-                        messages: requestMessages,
-                        max_tokens: COMPLETION_MAX_TOKENS
-                    })
-                });
-
-                if (!response.ok) {
-                    const errData = await response.json().catch(() => ({}));
-                    let errMsg = errData?.error?.message || `HTTP ${response.status}`;
-                    throw new Error(errMsg);
-                }
-
-                const data = await response.json();
-                const chunk = data.choices?.[0]?.message?.content || "";
-                finishReason = data.choices?.[0]?.finish_reason || null;
-                totalTokens += Number(data.usage?.total_tokens || 0);
-                completionTokens += Number(data.usage?.completion_tokens || 0);
-                promptTokens += Number(data.usage?.prompt_tokens || 0);
+                const completion = await requestChatCompletion(endpoint, apiKey, apiModel, requestMessages);
+                const chunk = completion.content || "";
+                finishReason = completion.finishReason || null;
+                streamUsed = streamUsed || completion.streaming;
+                totalTokens += Number(completion.usage.total_tokens || 0);
+                completionTokens += Number(completion.usage.completion_tokens || 0);
+                promptTokens += Number(completion.usage.prompt_tokens || 0);
 
                 if (!chunk) break;
 
@@ -4186,7 +4313,7 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
             const duration = ((endTime - startTime) / 1000).toFixed(2);
             const outputTokens = completionTokens > 0 ? completionTokens : (totalTokens > 0 && promptTokens > 0 ? Math.max(0, totalTokens - promptTokens) : Math.max(1, Math.round(aiReply.length / 3.5)));
             const tokenRate = (outputTokens / Math.max(0.01, Number(duration))).toFixed(1);
-            const tokenSource = completionTokens > 0 ? "API统计/总耗时均速" : "文本估算/总耗时均速";
+            const tokenSource = streamUsed ? (completionTokens > 0 ? "流式API统计均速" : "流式文本估算均速") : (completionTokens > 0 ? "API统计/总耗时均速" : "文本估算/总耗时均速");
             const tokenText = outputTokens > 0 ? outputTokens : "未知";
 
             if (aiReply) {
