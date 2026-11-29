@@ -1053,7 +1053,7 @@
 
             <div class="chat-image-toolbar" id="chatImageToolbar">
                 <div class="chat-image-mode-row" role="group" aria-label="对话任务类型">
-                    <button type="button" class="chat-image-mode-btn active" data-chat-image-mode="chat" onclick="window.chatAppSetImageMode('chat')">文字对话</button>
+                    <button type="button" class="chat-image-mode-btn active" data-chat-image-mode="chat" onclick="window.chatAppSetImageMode('chat', true)">文字对话</button>
                     <button type="button" class="chat-image-mode-btn" data-chat-image-mode="create" onclick="window.chatAppSetImageMode('create')">✦ 生图</button>
                     <button type="button" class="chat-image-mode-btn" data-chat-image-mode="edit" onclick="window.chatAppSetImageMode('edit')">✎ 改图</button>
                 </div>
@@ -2902,6 +2902,10 @@
             hasReference() {
                 return !!imageSourceBlob;
             },
+            clearReference() {
+                clearImageSource();
+                return true;
+            },
             insertToMarkdown(source, alt) {
                 return insertMarkdownImage(alt || 'AI 生成图片', source);
             },
@@ -3619,8 +3623,15 @@
     let chatImageReferenceDataUrl = '';
     let chatImageReferenceName = '';
 
-    function setChatImageMode(mode) {
+    function setChatImageMode(mode, userSelected) {
         if (!['chat', 'create', 'edit'].includes(mode)) return;
+        if (mode === 'chat' && userSelected) {
+            const modelSelect = document.getElementById('unifiedModel');
+            if (modelSelect && modelSelect.value.startsWith('tool:')) {
+                modelSelect.value = 'gemini-3.1-pro-preview';
+                if (typeof onModelChange === 'function') onModelChange();
+            }
+        }
         chatImageMode = mode;
         const options = document.getElementById('chatImageOptions');
         const uploadRow = document.getElementById('chatImageUploadRow');
@@ -3714,6 +3725,7 @@
         chatImageReferenceName = '';
         const input = document.getElementById('chatImageInput');
         if (input) input.value = '';
+        if (window.MDEImageBridge && window.MDEImageBridge.clearReference) window.MDEImageBridge.clearReference();
         renderChatImageReference();
     }
 
@@ -3936,7 +3948,11 @@
             alert('当前单页图像工作流已接入 GPT Image 2 和 Qwen Image 2.1；Gemini 图像任务尚未接入，请在下方选择已支持的图像模型。');
             return;
         }
-        if (chatImageMode !== 'chat') { await handleChatImageAction(); return; }
+        if (chatImageMode !== 'chat') {
+            try { await handleChatImageAction(); }
+            catch (error) { alert('图片任务准备失败：' + (error.message || error)); }
+            return;
+        }
         const apiKey = getApiKey();
         if (!apiKey) { alert("❌ 请输入 API Key！"); document.getElementById('chatAppApiKey').focus(); return; }
 
@@ -4170,7 +4186,7 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
             const duration = ((endTime - startTime) / 1000).toFixed(2);
             const outputTokens = completionTokens > 0 ? completionTokens : (totalTokens > 0 && promptTokens > 0 ? Math.max(0, totalTokens - promptTokens) : Math.max(1, Math.round(aiReply.length / 3.5)));
             const tokenRate = (outputTokens / Math.max(0.01, Number(duration))).toFixed(1);
-            const tokenSource = completionTokens > 0 ? "API usage" : "文本长度估算";
+            const tokenSource = completionTokens > 0 ? "API统计/总耗时均速" : "文本估算/总耗时均速";
             const tokenText = outputTokens > 0 ? outputTokens : "未知";
 
             if (aiReply) {
@@ -4179,7 +4195,7 @@ ${text || '(使用内置提示词)'}`, messageContent, chatInput, false, imagePr
                     textChatContext.push({ id: aiMsgId, role: "assistant", content: aiReply });
                 }
                 const lengthHint = finishReason === 'length' ? ' | ⚠️ 仍可能达到长度上限' : '';
-                const statsHtml = '| ⏱️ ' + duration + 's | ⚡ ≈' + tokenRate + ' tok/s（' + tokenSource + '） | 🪙 ' + tokenText + ' 输出 Tokens | 总计 ' + (totalTokens || '未知') + ' Tokens | ↩️ 自动续写 ' + continuationRounds + ' 次' + lengthHint;
+                const statsHtml = '| ⏱️ ' + duration + 's | ⚡ ≈' + tokenRate + ' tokens/s（' + tokenSource + '） | 🪙 ' + tokenText + ' 输出 Tokens | 总计 ' + (totalTokens || '未知') + ' Tokens | ↩️ 自动续写 ' + continuationRounds + ' 次' + lengthHint;
                 appendTextBubble('ai', aiReply, false, true, statsHtml, aiMsgId, null);
             } else {
                 throw new Error("API 未返回有效文本内容");
